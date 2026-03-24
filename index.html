@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Car Finder PRO V4</title>
+
+<style>
+body { margin:0; font-family:Arial; background:#111; color:white; }
+#map { height:60vh; }
+
+.controls {
+    display:flex; gap:10px; padding:10px;
+}
+button {
+    flex:1; padding:12px; border:none; border-radius:8px;
+    font-weight:bold; color:white;
+}
+.save { background:#00c853; }
+.return { background:#2962ff; }
+.clear { background:#d50000; }
+
+/* NAVIGATION UI */
+.nav-ui {
+    text-align:center;
+    padding:10px;
+}
+.arrow {
+    font-size:60px;
+}
+.direction-text {
+    font-size:20px;
+    margin-top:5px;
+}
+.distance {
+    font-size:16px;
+    color:#aaa;
+}
+</style>
+</head>
+
+<body>
+
+<div id="map"></div>
+
+<div class="controls">
+    <button class="save" onclick="saveLocation()">Save</button>
+    <button class="return" onclick="returnToCar()">Return</button>
+    <button class="clear" onclick="clearData()">Clear</button>
+</div>
+
+<div class="nav-ui">
+    <div class="arrow" id="arrow">⬆️</div>
+    <div class="direction-text" id="direction">Waiting...</div>
+    <div class="distance" id="distance">0 m</div>
+</div>
+
+<script>
+let map, userMarker, carMarker, polyline, reversePolyline;
+let path = JSON.parse(localStorage.getItem("path")) || [];
+let carLocation = JSON.parse(localStorage.getItem("carLocation"));
+let navigationPath = [];
+let watchId;
+let lastSpoken = -1;
+
+// INIT MAP
+function initMap(){
+    map = new google.maps.Map(document.getElementById("map"), {
+        zoom:18,
+        center:{lat:0,lng:0}
+    });
+
+    polyline = new google.maps.Polyline({
+        map:map,
+        path:path,
+        strokeColor:"#00ffcc",
+        strokeWeight:4
+    });
+
+    if(carLocation){
+        carMarker = new google.maps.Marker({
+            position:carLocation,
+            map:map
+        });
+    }
+
+    startTracking();
+}
+
+// TRACK USER
+function startTracking(){
+    watchId = navigator.geolocation.watchPosition(pos=>{
+        let current = {lat:pos.coords.latitude, lng:pos.coords.longitude};
+
+        if(!userMarker){
+            userMarker = new google.maps.Marker({position:current, map:map});
+        } else userMarker.setPosition(current);
+
+        map.panTo(current);
+
+        if(path.length===0 || getDistance(path[path.length-1], current)>5){
+            path.push(current);
+            localStorage.setItem("path", JSON.stringify(path));
+            polyline.setPath(path);
+        }
+
+    }, err=>alert(err.message), {enableHighAccuracy:true});
+}
+
+// SAVE LOCATION
+function saveLocation(){
+    carLocation = path[path.length-1];
+    localStorage.setItem("carLocation", JSON.stringify(carLocation));
+
+    if(carMarker) carMarker.setMap(null);
+    carMarker = new google.maps.Marker({position:carLocation, map:map});
+
+    alert("Saved!");
+}
+
+// RETURN TO CAR
+function returnToCar(){
+    navigator.geolocation.getCurrentPosition(pos=>{
+        let current = {lat:pos.coords.latitude, lng:pos.coords.longitude};
+
+        let nearest = getNearestPoint(current);
+        navigationPath = path.slice(0, nearest+1).reverse();
+
+        drawReversePath();
+        startNavigation();
+
+        speak("Navigation started");
+
+    });
+}
+
+// DRAW REVERSE PATH
+function drawReversePath(){
+    if(reversePolyline) reversePolyline.setMap(null);
+
+    reversePolyline = new google.maps.Polyline({
+        map:map,
+        path:navigationPath,
+        strokeColor:"#ffcc00",
+        strokeWeight:5
+    });
+}
+
+// REAL NAVIGATION
+function startNavigation(){
+
+    navigator.geolocation.clearWatch(watchId);
+
+    watchId = navigator.geolocation.watchPosition(pos=>{
+        let current = {lat:pos.coords.latitude, lng:pos.coords.longitude};
+
+        userMarker.setPosition(current);
+        map.panTo(current);
+
+        let i = getNearestNavPoint(current);
+
+        if(i >= navigationPath.length-1){
+            updateUI("⬇️","Arrived","0 m");
+            speak("You reached your car");
+            navigator.geolocation.clearWatch(watchId);
+            return;
+        }
+
+        let next = navigationPath[i+1];
+        let dist = Math.round(getDistance(current, next));
+
+        updateDirection(current, navigationPath[i], next, dist);
+
+        // Off route
+        if(getDistance(current, navigationPath[i]) > 20){
+            reroute(current);
+        }
+
+    }, err=>alert(err.message), {enableHighAccuracy:true});
+}
+
+// UPDATE UI + ARROW
+function updateDirection(curr, p1, p2, dist){
+
+    let dx = p2.lng - p1.lng;
+    let dy = p2.lat - p1.lat;
+
+    let angle = Math.atan2(dy, dx) * 180/Math.PI;
+
+    let arrow="⬆️", text="Go straight";
+
+    if(angle > 30 && angle < 120){ arrow="➡️"; text="Turn right"; }
+    else if(angle < -30 && angle > -120){ arrow="⬅️"; text="Turn left"; }
+    else if(Math.abs(angle) > 150){ arrow="⬇️"; text="Turn back"; }
+
+    updateUI(arrow, text, dist + " m");
+
+    if(Math.abs(lastSpoken - dist) > 10){
+        speak(text);
+        lastSpoken = dist;
+    }
+}
+
+// UPDATE UI
+function updateUI(arrow, text, dist){
+    document.getElementById("arrow").innerText = arrow;
+    document.getElementById("direction").innerText = text;
+    document.getElementById("distance").innerText = dist;
+}
+
+// HELPERS
+function getNearestPoint(current){
+    let min=Infinity, idx=0;
+    path.forEach((p,i)=>{
+        let d=getDistance(current,p);
+        if(d<min){min=d; idx=i;}
+    });
+    return idx;
+}
+
+function getNearestNavPoint(current){
+    let min=Infinity, idx=0;
+    navigationPath.forEach((p,i)=>{
+        let d=getDistance(current,p);
+        if(d<min){min=d; idx=i;}
+    });
+    return idx;
+}
+
+function reroute(current){
+    let nearest = getNearestPoint(current);
+    navigationPath = path.slice(0, nearest+1).reverse();
+    drawReversePath();
+    speak("Re-routing");
+}
+
+// HAVERSINE
+function getDistance(a,b){
+    const R=6371e3;
+    const φ1=a.lat*Math.PI/180;
+    const φ2=b.lat*Math.PI/180;
+    const Δφ=(b.lat-a.lat)*Math.PI/180;
+    const Δλ=(b.lng-a.lng)*Math.PI/180;
+
+    const x=Math.sin(Δφ/2)**2 +
+      Math.cos(φ1)*Math.cos(φ2)*Math.sin(Δλ/2)**2;
+
+    return R*(2*Math.atan2(Math.sqrt(x),Math.sqrt(1-x)));
+}
+
+// VOICE
+function speak(text){
+    let s=new SpeechSynthesisUtterance(text);
+    speechSynthesis.speak(s);
+}
+
+// CLEAR
+function clearData(){
+    localStorage.clear();
+    location.reload();
+}
+</script>
+
+<script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAkXSC5QiDG_iE1PPfExOEZfrwUNq0jxzY&callback=initMap" async defer></script>
+
+</body>
+</html>
